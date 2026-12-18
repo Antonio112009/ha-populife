@@ -55,6 +55,28 @@ describe("panel", () => {
     expect(text(root, ".stat")).toContain("Auto-lock 5 s");
   });
 
+  it.each(["unknown", "unavailable", "unlocking", "locking"])(
+    "does not depict %s as an unlocked safe or offer an actuation",
+    async (state) => {
+      const { hass, safe, root } = await mount();
+      const entityId = "lock.s8534_549605";
+      const previous = hass.states[entityId];
+      if (!previous) throw new Error("Mock safe not found");
+      safe.hass = {
+        ...hass,
+        states: { ...hass.states, [entityId]: { ...previous, state } },
+      };
+      await safe.updateComplete;
+      expect(root.querySelector(".hero")?.classList.contains("tone-open")).toBe(false);
+      expect(root.querySelector(".hero-badge ha-icon")?.getAttribute("icon")).toBe(
+        "mdi:lock-question",
+      );
+      expect(root.querySelector("populife-hold-button")).toBeNull();
+      expect(root.querySelector(".hero-text button")).not.toBeNull();
+      expect(hass.calls.filter((call) => call.domain === "lock")).toHaveLength(0);
+    },
+  );
+
   it("names the Home Assistant user behind an app unlock", async () => {
     const { root } = await mount();
     const byAnton = [...root.querySelectorAll(".activity .op")].find(
@@ -99,11 +121,33 @@ describe("panel", () => {
     expect(text(root, ".card.wide.empty")[0]).toMatch(/may not operate/);
   });
 
+  it("does not mount the management view for a non-admin, even if allowed to operate", async () => {
+    const panel = document.createElement("populife-panel") as PopulifePanel;
+    panel.hass = createMockHass({ isAdmin: false, canOperate: true });
+    document.body.replaceChildren(panel);
+    await panel.updateComplete;
+    expect(panel.shadowRoot?.querySelector("populife-safe")).toBeNull();
+    expect(panel.shadowRoot?.textContent).toContain("Only Home Assistant administrators");
+  });
+
   it("groups the activity by day and shows the safe's vitals", async () => {
     const { root } = await mount();
     expect(text(root, ".day-label")[0]).toBe("Today");
     expect(text(root, ".stat .stat-label")).toEqual(["Battery", "Signal", "Clock", "Auto-lock"]);
     expect(root.querySelectorAll(".passcodes .avatar:not(.unnamed)").length).toBe(3);
+  });
+
+  it("shows multiple safe locations and switches the selected management view", async () => {
+    const { panel } = await mount({ multipleSafes: true });
+    expect(panel.shadowRoot?.querySelectorAll(".safe-choice")).toHaveLength(2);
+    expect(panel.shadowRoot?.textContent).toContain("Hague House / Studio A");
+    const archive = [
+      ...(panel.shadowRoot?.querySelectorAll<HTMLButtonElement>(".safe-choice") ?? []),
+    ].find((b) => b.textContent.includes("Archive safe"));
+    archive?.click();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const view = panel.shadowRoot?.querySelector("populife-safe") as PopulifeSafeView;
+    expect(view.safe.entry_id).toBe("archive-entry");
   });
 
   it("speaks Russian to Russian users", async () => {
@@ -128,11 +172,13 @@ describe("panel", () => {
     (dlg.querySelector("button[type=submit]") as HTMLButtonElement).click();
     await new Promise((resolve) => setTimeout(resolve, 500));
     await dialog.updateComplete;
-    expect(hass.calls.at(-1)).toEqual({
-      domain: "populife",
-      service: "add_passcode",
-      data: { entity_id: "lock.s8534_549605", code, name: "Guest" },
+    expect(hass.wsCalls.find((call) => call.type === "populife/add_passcode")).toEqual({
+      type: "populife/add_passcode",
+      entry_id: "01M5340C225ZASYKJ3NSEYHKPZ",
+      code,
+      name: "Guest",
     });
+    expect(hass.calls.filter((call) => call.domain === "populife")).toEqual([]);
     expect(text(dlg, ".big-code")).toEqual([code]);
     await safe.updateComplete;
     expect(text(root, ".passcodes .name")).toContain("Guest");

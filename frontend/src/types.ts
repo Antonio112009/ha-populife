@@ -32,6 +32,8 @@ export interface HomeAssistant {
 export interface Safe {
   entry_id: string;
   title: string;
+  location?: string | null;
+  area?: string | null;
   address: string;
   admin_key: boolean;
   can_operate: boolean;
@@ -55,7 +57,7 @@ export type SafeEntity =
   | "lock_sound"
   | "volume";
 
-/** One passcode from `populife/passcodes`; full code, as only allowed users get the list. */
+/** One passcode from `populife/passcodes`; full code, as only administrators get the list. */
 export interface Passcode {
   name: string | null;
   code: string;
@@ -85,4 +87,68 @@ export interface Operation {
   credential: string | null;
   /** "home_assistant" when Home Assistant sent the command (then `user` is who pressed it). */
   via: string | null;
+}
+
+/** Privacy-limited summary returned by the member portal. */
+export interface AccessSafe {
+  entry_id: string;
+  title: string;
+  location?: string | null;
+  area?: string | null;
+  can_operate: boolean;
+  entities: Partial<Record<"lock" | "battery" | "signal", string>>;
+}
+
+export interface BluetoothAdapter {
+  source: string;
+  name: string;
+  kind: "usb" | "uart" | "remote" | "unknown";
+  connectable: boolean;
+  scanning: boolean;
+  slots: { total: number; free: number } | null;
+}
+
+export interface ConnectivitySafe {
+  entry_id: string;
+  title: string;
+  address: string;
+  location: string | null;
+  area: string | null;
+  last_ble_contact: string | null;
+  reachable: boolean;
+  preferred_source: string | null;
+  allocated_sources: string[];
+  sightings: { source: string; rssi: number }[];
+}
+
+export interface Connectivity {
+  updated_at: string;
+  adapters: BluetoothAdapter[];
+  safes: ConnectivitySafe[];
+}
+
+export interface HealthRecord {
+  time: string;
+  operation: string;
+  phase: string;
+  outcome: "confirmed" | "failed" | "cancelled";
+  reason: string | null;
+  cause: string | null;
+  code: number | null;
+  expected: string | null;
+  reported: string | null;
+  duration_ms: number;
+  count: number;
+}
+
+export interface HealthSafe {
+  entry_id: string;
+  title: string;
+  location: string | null;
+  area: string | null;
+  available: boolean;
+  battery: number | null;
+  reported: string | null;
+  last_ble_contact: string | null;
+  records: HealthRecord[];
 }

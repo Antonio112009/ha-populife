@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/hacs/integration"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5.svg" alt="HACS Custom"></a>
+  <a href="https://www.home-assistant.io/integrations/marketplace/"><img src="https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg" alt="Home Assistant Marketplace custom repository"></a>
   <a href="https://github.com/Antonio112009/ha-populife/releases"><img src="https://img.shields.io/github/v/release/Antonio112009/ha-populife?sort=semver" alt="Release"></a>
   <a href="https://github.com/Antonio112009/ha-populife/actions/workflows/ci.yml"><img src="https://github.com/Antonio112009/ha-populife/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/Antonio112009/ha-populife/actions/workflows/validate.yml"><img src="https://github.com/Antonio112009/ha-populife/actions/workflows/validate.yml/badge.svg" alt="Validate"></a>
@@ -37,8 +37,11 @@ safe. Remote access then goes through your Home Assistant instance.
   nothing to scan for by hand.
 - **Fully local.** Lock and unlock run over Bluetooth; there is no cloud polling and no vendor
   gateway.
-- **Passive state.** Bolt position and battery are read from the safe's advertisements, so no
-  connection is held open and the battery lasts.
+- **Passive state and verified commands.** Bolt position and battery usually come from Bluetooth
+  advertisements. After a lock/unlock acknowledgement, the integration reads the bolt state
+  back from the safe before reporting success. An unconfirmed outcome is unknown; a mismatch
+  is an error and does not automatically repeat the motor command. The state is the firmware's
+  report, not a separate physical door sensor; keep a physical way to open the safe.
 - **Proxy friendly.** A command connects through the adapter or ESPHome proxy with the best
   signal, then disconnects after 15 s of inactivity to free the proxy slot.
 - **Secure by design.** Your cloud password is never stored, and the safe's key is redacted
@@ -46,10 +49,12 @@ safe. Remote access then goes through your Home Assistant instance.
 - **Modern stack.** Built for Home Assistant 2026.10 on Python 3.14, with strict typing, about
   99% test coverage, and hassfest, HACS and CodeQL checks on every commit.
 
-## The Safe panel
+## Safe administration and member portal
 
-The integration adds a **Safe** page to the sidebar: the safe's state with a big lock / unlock
+The integration adds an administrator-only **Safe administration** page to the sidebar: the safe's state with a big lock / unlock
 button, its passcodes by name, a week of activity, and the enrolled fingerprints.
+
+Existing screenshots (0.7 series; management header and spacing changed in 0.8):
 
 | Light | Dark, in Russian | Phone |
 | :---: | :---: | :---: |
@@ -76,8 +81,53 @@ button, its passcodes by name, a week of activity, and the enrolled fingerprints
 
 ![Adding a temporary passcode](docs/screenshots/panel-add-passcode.png)
 
-Only admins and allowed users see the controls and full passcodes; everyone else sees an
-explanation. The panel runs every action through the same checks as the entities.
+Only Home Assistant administrators can access the page or its management WebSocket API.
+PIN changes from the panel go directly through that API, not HA service-call events. A
+separate read-only dashboard card is available as a standalone project.
+
+The **Safes** sidebar page is for individual members. It shows only the safes assigned to
+that user in each entry’s Configure options, with lock/unlock controls and battery status.
+Unlock requires explicit confirmation in the member page. Every native lock command
+re-checks the per-entry assignment server-side, including after access is revoked. The
+portal refreshes assignments every 30 seconds and on demand. It never loads PINs.
+
+To manage multiple sites, set the optional **Site / location** for each integration entry
+and assign each device to its existing Home Assistant Area. Both pages group by site and
+area (the lock entity’s explicit area overrides the device’s area). Locations are labels,
+not connectivity or permission boundaries. All safes must be reachable by this HA instance
+through local Bluetooth or supported remote Bluetooth proxies. Separate HA servers are
+not aggregated. The administrator’s **Connectivity** tab shows registered local and remote
+Bluetooth adapters, cached coverage for each configured safe, optional slot allocation
+reports and the last successful BLE connection. HA selects a path automatically;
+this view does not pin safes to proxies or treat an advertisement as a connection.
+See the [multi-room Bluetooth proxy setup guide](docs/bluetooth-proxies.md).
+Native HA entity visibility is controlled by HA; the member portal filters
+its own API, but does not make other HA entity states invisible.
+
+### Diagnostics and command verification
+
+**Populife → Diagnostics** (administrators only) shows per-safe connectivity failures,
+typed BLE/protocol errors, denied access, attempts interrupted during the command,
+and the outcome and latency of every completed Home Assistant lock/unlock attempt.
+The history distinguishes connection, command, and bolt-state verification stages.
+A successful response from the firmware is not independent physical evidence the bolt
+has moved. The integration never retries an ambiguous motor command automatically.
+A command attempted without matching firmware readback creates a warning in HA
+**Repairs**, one per safe, which is cleared after a later firmware-confirmed command.
+Inspect the physical safe before retrying. The warning clearing is not a physical
+inspection.
+
+The history is local and contains controlled error categories and protocol error
+bytes, never PINs, keys, user identifiers or raw exception messages. It records
+up to 100 motor outcomes and 100 other issue groups per safe, with a 30-day visible
+history (expired rows are pruned on load, read and write). Repeated non-motor
+failures within five minutes are grouped. Buffered records are saved after a short
+delay and on orderly shutdown/unload; sudden loss of power may lose unsaved records.
+The native downloadable HA diagnostics include this structured history. Existing
+system logs and the safe's own activity log are separate; setup errors before a
+safe is configured remain in the config flow, not the per-safe journal. No external
+telemetry is transmitted and no additional radio scans or lock commands are triggered
+by opening the diagnostic page.
 
 ## How it works
 
@@ -149,60 +199,35 @@ These settings are read right after startup, or on demand with `homeassistant.up
 
 ### Who may operate the safe
 
-Home Assistant lets every logged-in user operate every entity, which isn't good enough for a
-safe. So the safe checks for itself on every action: lock, unlock, the passcode actions and
-console, and every setting.
+Home Assistant administrators can open the management panel and manage credentials and
+settings. Non-admin users selected in **Settings → Devices & services → Populife → Configure**
+can use the native lock entity to lock and unlock, but cannot manage settings or PINs.
+Each safe has its own operator list. Calls with no user context (trusted automations and HA internals) remain supported. A denied
+entity action emits `populife_access_denied` with the entity and user ID.
 
-- **Admins** may always operate it.
-- **Allowed users**, picked in **Settings → Devices & services → Populife → Configure**, may too.
-- **Automations** and Home Assistant itself aren't restricted. A script started by a user runs
-  as that user, so it is checked.
-- **Anyone else** gets *Unauthorized*. A warning is logged and a `populife_access_denied`
-  event fires with `entity_id`, `user_id` and `name`, so you can notify yourself about it.
-  This includes system users such as Home Assistant Cloud (voice assistants) unless you
-  allow them.
+### Credential privacy and upgrading to 0.8
 
-Every user can still read states, so passcodes are **masked** wherever states show them: the
-passcode list attribute, the "passcode to delete" picker and the "passcode added" notification
-show only the last two digits (`****16`). Turn on **Show full passcodes** in the options to show
-them in full. `populife.list_passcodes` always returns full codes and is restricted like
-everything else. While a new code is typed into the console, the **Passcode** field holds it
-until **Add passcode** is pressed.
+The old device-page passcode console and **Show full passcodes** option have been removed.
+Use the administrator-only sidebar panel instead. The passcode count sensor exposes only
+a number; PINs are never deliberately published in HA entity states or notifications by
+the new panel. Full codes are still stored locally in HA private storage (not encrypted);
+protect backups and host access. Debug logging, the browser and clipboard can contain
+credentials. Do not publish logs before redacting them.
 
-### Passcode console (admin key)
+On upgrade, obsolete form entities and the existing integration passcode notification are
+removed. Replace dashboards/automations referencing the old form entities. Existing
+Recorder history, logs, traces and backups are NOT automatically purged; if raw codes
+were previously exposed, rotate those codes and review retained copies.
 
-The device page gets a small form for keypad passcodes, so codes can be managed from
-anywhere without YAML (Home Assistant needs a Bluetooth radio near the safe):
+Names, permanent and temporary PINs, generation, deletion and sharing are now managed
+from the administrator panel. A temporary code syncs the safe clock before writing.
+The separate dashboard card displays only current user-visible status and optional
+battery, signal and last-open time; it has no actuation or credential API.
 
-| Entity | What it's for |
-| --- | --- |
-| **Passcode name** | Who a permanent code belongs to, or what a temporary one is for |
-| **Passcode** / **Generate passcode** | Type 4–9 digits, or generate 6 that clash with no other code |
-| **Passcode type** | Permanent or Temporary |
-| **Passcode valid from** / **valid until** | The window of a temporary code (defaults: the next 24 hours) |
-| **Add passcode** | Writes it to the safe and shows a notification with the name, code and window |
-| **Passcode to delete** / **Delete passcode** | Pick a code by name and remove it |
-| `sensor.<safe>_passcodes` | Count; its `passcodes` attribute lists name, code, type and window (kept out of the history) |
-| `sensor.<safe>_last_unlocked_by` | The name of the keypad code that last opened the safe |
+### Keypad passcode actions (admin key; HA admin or trusted automation)
 
-The safe stores only the digits, so **names are kept by Home Assistant**. Openings with a
-named code show up as "unlocked by <name>"; the code itself never reaches events or history.
-Before writing a temporary code, Home Assistant syncs the safe's clock, which decides when the
-code starts and stops working. Codes that start with another code (`1234` and `12345`) are
-refused, because the keypad would accept the shorter one.
-
-Codes added through Home Assistant live on the safe, not in the vendor cloud, so the
-Populife app doesn't list them. Fingerprints can't be added remotely: the sensor has to scan
-the finger.
-
-#### Ready-made admin dashboard
-
-[`dashboards/safe-admin.yaml`](dashboards/safe-admin.yaml) lays it all out: the safe, the
-new-passcode form (the window only shows for temporary codes), a table of codes by name, and
-a week of activity. Replace `SAFE` with your lock's entity ID prefix, create a dashboard with
-**Admin only** turned on, and paste the file into its raw configuration editor.
-
-### Keypad passcode actions (admin key)
+These compatibility actions remain for YAML automations. Service payloads and automation
+traces may retain PINs; use the administrator panel for interactive changes.
 
 | Action | What it does |
 | --- | --- |
@@ -238,13 +263,20 @@ The safe only lists codes made in the app after they've been used once.
 
 ## Installation
 
-### HACS (recommended)
+### Home Assistant Marketplace (2026.11 and newer; recommended)
 
-[![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Antonio112009&repository=ha-populife&category=integration)
+[![Open Populife in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Antonio112009&repository=ha-populife&category=integration)
 
-Or manually: **HACS → ⋮ → Custom repositories**, add
-`https://github.com/Antonio112009/ha-populife` as an **Integration**, install **Populife**, then
-restart Home Assistant.
+Or open **Settings → Marketplace**, add
+`https://github.com/Antonio112009/ha-populife` as an **Integration** custom repository and
+install **Populife**. Restart if requested. Populife is not yet in the default catalog.
+
+### HACS (2026.10)
+
+[![Open Populife in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Antonio112009&repository=ha-populife&category=integration)
+
+Or manually: **HACS → ⋮ → Custom repositories**, add the same repository as an
+**Integration**, install **Populife**, then restart Home Assistant.
 
 ### Manual
 
@@ -284,7 +316,7 @@ re-authenticate. To swap the key yourself, use **Reconfigure** on the integratio
 
 | Symptom | Fix |
 | --- | --- |
-| Safe is not discovered | Touch the keypad, then move a Bluetooth proxy closer. Check **Settings → System → Bluetooth** to see whether any adapter hears it. |
+| Safe is not discovered | Touch the keypad, then move a Bluetooth proxy closer. Check **Settings → Connectivity → Bluetooth → Adapters** (HA 2026.12) to see whether any adapter hears it. |
 | `No connectable Bluetooth adapter or proxy can reach …` | The safe was heard only by a passive scanner. Use a proxy with `active: true` within range. |
 | Lock state is `unknown` | No advertisement has arrived since restart yet. Wake the safe once. |
 | Login fails during import | Use **Enter manually**, or open an issue with the error text. |
@@ -310,15 +342,15 @@ logger:
 - [x] Operation log import with last-unlock sensors, even for openings while offline
 - [x] State, device info and settings read after startup
 - [x] Low-battery repair issue
-- [x] Passcode console with names, temporary windows, "unlocked by" and an admin dashboard
-- [x] Access control: admins and allowed users only, masked passcodes for everyone else
+- [x] Admin-only passcode management with names, temporary windows and "unlocked by"
+- [x] Access control: admin-only management, allowed lock operators, no credential-bearing entities
 - [x] Safe panel in the sidebar: state, passcodes, activity and fingerprints in one place
 - [x] Metrics read from the safe: clock drift, fingerprint and passcode counts, features and
       properties, volume, refresh button
 - [ ] Optional [Populife Open API](https://open.populife.co/doc/index_en.html) support:
       create one-time and time-limited PIN codes from automations, and import the unlock history
 - [ ] Confirmed-models list and device-specific quirks
-- [ ] Submission to the HACS default repository
+- [ ] Submission to the Home Assistant Marketplace / HACS default catalog
 
 ## Development
 

@@ -11,10 +11,16 @@
       "connectable": true
     }
   ],
+  "categories": [
+    "security_safety.locks_access"
+  ],
   "codeowners": [
     "@Antonio112009"
   ],
   "config_flow": true,
+  "connectivity": [
+    "bluetooth"
+  ],
   "dependencies": [
     "bluetooth_adapters",
     "http",
@@ -28,7 +34,8 @@
     "ttlock_ble"
   ],
   "requirements": [
-    "ttlock-ble==0.3.2"
+    "ttlock-ble==0.4.0",
+    "httpx2>=2.14.0,<3"
   ],
-  "version": "0.7.0"
+  "version": "0.10.0"
 }

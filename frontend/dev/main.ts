@@ -41,7 +41,7 @@ if (flag("clean")) (document.querySelector(".controls") as HTMLElement).style.di
 const panel = document.createElement("populife-panel") as PopulifePanel;
 const hass = createMockHass({
   language: flag("ru") ? "ru" : "en",
-  canOperate: !flag("denied"),
+  isAdmin: !flag("denied"),
   clockDrift: flag("drift") ? 95 : 4.2,
 });
 panel.hass = hass;

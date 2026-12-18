@@ -8,6 +8,8 @@ const PREFIX = "s8534_549605";
 export const SAFE: Safe = {
   entry_id: ENTRY,
   title: "S8534_549605",
+  location: "Hague House",
+  area: "Studio A",
   address: "78:58:44:05:96:54",
   admin_key: true,
   can_operate: true,
@@ -43,13 +45,18 @@ function entity(
 export interface MockOptions {
   language?: string;
   canOperate?: boolean;
+  isAdmin?: boolean;
   adminKey?: boolean;
   lockState?: string;
   clockDrift?: number;
+  multipleSafes?: boolean;
+  sameLocationSafe?: boolean;
+  assignedEntries?: string[];
 }
 
 export function createMockHass(options: MockOptions = {}): HomeAssistant & {
   calls: { domain: string; service: string; data: Record<string, unknown> }[];
+  wsCalls: Record<string, unknown>[];
 } {
   const e = SAFE.entities as Required<Safe["entities"]>;
   const lastUnlock = minutesAgo(38);
@@ -95,6 +102,34 @@ export function createMockHass(options: MockOptions = {}): HomeAssistant & {
     [e.auto_lock]: entity(e.auto_lock, "5"),
   };
 
+  const archive: Safe = {
+    entry_id: "archive-entry",
+    title: "Archive safe",
+    address: "78:58:44:05:96:55",
+    admin_key: true,
+    can_operate: true,
+    location: "Office",
+    area: "Archive",
+    entities: { lock: "lock.archive_safe", battery: "sensor.archive_safe_battery" },
+  };
+  if (options.multipleSafes) {
+    states["lock.archive_safe"] = entity("lock.archive_safe", "locked");
+    states["sensor.archive_safe_battery"] = entity("sensor.archive_safe_battery", "72");
+  }
+  const studioTwo: Safe = {
+    ...SAFE,
+    entry_id: "studio-two-entry",
+    title: "Studio safe 2",
+    address: "78:58:44:05:96:56",
+    entities: { lock: "lock.studio_safe_2", battery: "sensor.studio_safe_2_battery" },
+  };
+  if (options.sameLocationSafe) {
+    states["lock.studio_safe_2"] = entity("lock.studio_safe_2", "locked");
+    states["sensor.studio_safe_2_battery"] = entity("sensor.studio_safe_2_battery", "94");
+  }
+  const portfolio = options.multipleSafes
+    ? [SAFE, ...(options.sameLocationSafe ? [studioTwo] : []), archive]
+    : [SAFE];
   const operations: [number, string, string, string | null, string | null, string | null][] = [
     [38, "keypad", "unlock", "Mama", null, null],
     [95, "fingerprint", "unlock", null, "2", null],
@@ -106,24 +141,161 @@ export function createMockHass(options: MockOptions = {}): HomeAssistant & {
   ];
 
   const calls: { domain: string; service: string; data: Record<string, unknown> }[] = [];
+  const wsCalls: Record<string, unknown>[] = [];
   const hass = {
     states,
     language: options.language ?? "en",
     locale: { language: options.language ?? "en" },
-    user: { id: "u1", name: "Anton", is_admin: true },
+    user: { id: "u1", name: "Anton", is_admin: options.isAdmin ?? true },
     calls,
+    wsCalls,
     async callWS<T>(message: Record<string, unknown>): Promise<T> {
+      wsCalls.push(message);
       await new Promise((resolve) => setTimeout(resolve, 150));
       switch (message.type) {
         case "populife/safes":
+          if (!hass.user.is_admin) throw new Error("Administrator access required");
           return {
-            safes: [
-              {
-                ...SAFE,
-                can_operate: options.canOperate ?? true,
-                admin_key: options.adminKey ?? true,
-              },
-            ],
+            safes: portfolio.map((s) => ({
+              ...s,
+              can_operate: options.canOperate ?? true,
+              admin_key: options.adminKey ?? true,
+            })),
+          } as T;
+        case "populife/health": {
+          if (!hass.user.is_admin) throw new Error("Administrator access required");
+          return {
+            safes: portfolio.map((s) => ({
+              title: s.title,
+              entry_id: s.entry_id,
+              location: s.location,
+              area: s.area,
+              available: s.entry_id !== archive.entry_id,
+              battery: s.entry_id === archive.entry_id ? 72 : 86,
+              reported: s.entry_id === archive.entry_id ? null : "locked",
+              last_ble_contact: iso(minutesAgo(8)),
+              records:
+                s.entry_id === ENTRY
+                  ? [
+                      {
+                        time: iso(minutesAgo(3)),
+                        operation: "unlock",
+                        phase: "verify",
+                        outcome: "failed",
+                        reason: "state_mismatch",
+                        cause: null,
+                        code: null,
+                        expected: "unlocked",
+                        reported: "locked",
+                        duration_ms: 2300,
+                        count: 1,
+                      },
+                      {
+                        time: iso(minutesAgo(14)),
+                        operation: "lock",
+                        phase: "verify",
+                        outcome: "confirmed",
+                        reason: null,
+                        cause: null,
+                        code: null,
+                        expected: "locked",
+                        reported: "locked",
+                        duration_ms: 700,
+                        count: 1,
+                      },
+                    ]
+                  : s.entry_id === archive.entry_id
+                    ? [
+                        {
+                          time: iso(minutesAgo(5)),
+                          operation: "refresh",
+                          phase: "connect",
+                          outcome: "failed",
+                          reason: "device_not_found",
+                          cause: null,
+                          code: null,
+                          expected: null,
+                          reported: null,
+                          duration_ms: 45,
+                          count: 3,
+                        },
+                      ]
+                    : [],
+            })),
+          } as T;
+        }
+        case "populife/connectivity": {
+          if (!hass.user.is_admin) throw new Error("Administrator access required");
+          const adapters = [
+            {
+              source: "pi-bt",
+              name: "Home Assistant Bluetooth",
+              kind: "uart",
+              connectable: true,
+              scanning: true,
+              slots: null,
+            },
+            {
+              source: "floor-1",
+              name: "Studio A proxy",
+              kind: "remote",
+              connectable: true,
+              scanning: true,
+              slots: { free: 2, total: 3 },
+            },
+            {
+              source: "floor-2",
+              name: "Archive proxy",
+              kind: "remote",
+              connectable: true,
+              scanning: true,
+              slots: { free: 3, total: 3 },
+            },
+          ];
+          return {
+            updated_at: iso(new Date()),
+            adapters,
+            safes: portfolio.map((safe) => ({
+              entry_id: safe.entry_id,
+              title: safe.title,
+              address: safe.address,
+              location: safe.location,
+              area: safe.area,
+              last_ble_contact: iso(minutesAgo(8)),
+              reachable: true,
+              sightings:
+                safe.entry_id === archive.entry_id
+                  ? [{ source: "floor-2", rssi: -53 }]
+                  : [
+                      { source: "floor-1", rssi: -49 },
+                      { source: "pi-bt", rssi: -80 },
+                    ],
+              preferred_source: safe.entry_id === archive.entry_id ? "floor-2" : "floor-1",
+              allocated_sources: safe.entry_id === ENTRY ? ["floor-1"] : [],
+            })),
+          } as T;
+        }
+        case "populife/accessible_safes":
+          return {
+            safes: portfolio
+              .filter(
+                (s) =>
+                  hass.user.is_admin ||
+                  (options.canOperate !== false &&
+                    (options.assignedEntries?.includes(s.entry_id) ?? s.entry_id === ENTRY)),
+              )
+              .map((s) => ({
+                entry_id: s.entry_id,
+                title: s.title,
+                location: s.location,
+                area: s.area,
+                can_operate: true,
+                entities: {
+                  lock: s.entities.lock,
+                  battery: s.entities.battery,
+                  signal: s.entities.signal,
+                },
+              })),
           } as T;
         case "populife/passcodes":
           return {
@@ -133,6 +305,23 @@ export function createMockHass(options: MockOptions = {}): HomeAssistant & {
               { slot: 2, start: null, end: iso(minutesAgo(-60 * 24 * 90)) },
             ],
           } as T;
+        case "populife/add_passcode":
+          passcodes.push({
+            name: (message.name as string | undefined) ?? null,
+            code: message.code as string,
+            type: message.end ? "timed" : "permanent",
+            start: (message.start as string | undefined) ?? null,
+            end: (message.end as string | undefined) ?? null,
+            on_safe: true,
+          });
+          states[e.passcodes] = entity(e.passcodes, String(passcodes.length));
+          return {} as T;
+        case "populife/delete_passcode": {
+          const index = passcodes.findIndex((p) => p.code === message.code);
+          if (index >= 0) passcodes.splice(index, 1);
+          states[e.passcodes] = entity(e.passcodes, String(passcodes.length));
+          return {} as T;
+        }
         case "populife/generate":
           return { code: String(100000 + Math.floor(Math.random() * 899999)) } as T;
         case "history/history_during_period":
@@ -158,23 +347,8 @@ export function createMockHass(options: MockOptions = {}): HomeAssistant & {
       calls.push({ domain, service, data });
       await new Promise((resolve) => setTimeout(resolve, 300));
       if (domain === "lock") {
-        states[e.lock] = entity(e.lock, service === "unlock" ? "unlocked" : "locked");
-      }
-      if (domain === "populife" && service === "add_passcode") {
-        passcodes.push({
-          name: (data.name as string | undefined) ?? null,
-          code: data.code as string,
-          type: data.end ? "timed" : "permanent",
-          start: (data.start as string | undefined) ?? null,
-          end: (data.end as string | undefined) ?? null,
-          on_safe: true,
-        });
-      }
-      if (domain === "populife" && service === "delete_passcode") {
-        passcodes.splice(
-          passcodes.findIndex((p) => p.code === data.code),
-          1,
-        );
+        const id = String(data.entity_id);
+        states[id] = entity(id, service === "unlock" ? "unlocked" : "locked");
       }
       if (domain === "button" && data.entity_id === e.sync_clock) {
         states[e.clock_drift] = entity(e.clock_drift, "0");

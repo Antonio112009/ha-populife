@@ -45,7 +45,6 @@ class PopulifeSensorEntityDescription(SensorEntityDescription):
     restore_fn: Callable[[PopulifeState, object], None] | None = None
     # Read with the admin handshake, so only created for admin keys.
     admin_only: bool = False
-    attributes_fn: Callable[[PopulifeCoordinator], dict[str, object]] | None = None
 
 
 def _restore_last_unlock(state: PopulifeState, value: object) -> None:
@@ -127,7 +126,6 @@ SENSORS: tuple[PopulifeSensorEntityDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda state: state.passcode_count,
         admin_only=True,
-        attributes_fn=lambda coordinator: {"passcodes": coordinator.passcode_overview(public=True)},
     ),
 )
 
@@ -150,8 +148,6 @@ class PopulifeSensor(PopulifeEntity, RestoreSensor):
     """A value read from the safe's advertisements or its operation log."""
 
     entity_description: PopulifeSensorEntityDescription
-    # The passcode list holds the codes themselves: show it, but keep it out of the history.
-    _unrecorded_attributes = frozenset({"passcodes"})
 
     def __init__(
         self,
@@ -176,11 +172,3 @@ class PopulifeSensor(PopulifeEntity, RestoreSensor):
     def native_value(self) -> SensorValue:
         """Return the sensor value."""
         return self.entity_description.value_fn(self.coordinator.state)
-
-    @property
-    @override
-    def extra_state_attributes(self) -> dict[str, object] | None:
-        """Return the passcode list on the passcodes sensor."""
-        if (attributes_fn := self.entity_description.attributes_fn) is None:
-            return None
-        return attributes_fn(self.coordinator)

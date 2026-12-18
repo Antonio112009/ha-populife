@@ -32,7 +32,6 @@ from . import inject, service_info
 
 LOCK_ENTITY = "lock.office_safe"
 PASSCODES = "sensor.office_safe_passcodes"
-DELETE_PICK = "select.office_safe_passcode_to_delete"
 
 # Every control the safe offers: (domain, service, extra data, entity).
 GUARDED: list[tuple[str, str, dict[str, Any], str]] = [
@@ -43,21 +42,9 @@ GUARDED: list[tuple[str, str, dict[str, Any], str]] = [
     (DOMAIN, "clear_passcodes", {}, LOCK_ENTITY),
     ("button", "press", {}, "button.office_safe_refresh"),
     ("button", "press", {}, "button.office_safe_sync_clock"),
-    ("button", "press", {}, "button.office_safe_generate_passcode"),
-    ("button", "press", {}, "button.office_safe_add_passcode"),
-    ("button", "press", {}, "button.office_safe_delete_passcode"),
     ("switch", "turn_on", {}, "switch.office_safe_lock_sound"),
     ("switch", "turn_off", {}, "switch.office_safe_lock_sound"),
     ("number", "set_value", {"value": 30}, "number.office_safe_auto_lock_delay"),
-    ("select", "select_option", {"option": "timed"}, "select.office_safe_passcode_type"),
-    ("text", "set_value", {"value": "Guest"}, "text.office_safe_passcode_name"),
-    ("text", "set_value", {"value": "4829"}, "text.office_safe_passcode"),
-    (
-        "datetime",
-        "set_value",
-        {"datetime": "2026-11-07 09:00:00"},
-        "datetime.office_safe_passcode_valid_from",
-    ),
 ]
 RESPONSE_SERVICES = ["list_passcodes", "list_fingerprints"]
 
@@ -151,7 +138,7 @@ async def test_admin_allowed_user_and_automations_pass(
     assert mock_client.unlock.await_count == 3
 
     response = await _call(
-        hass, DOMAIN, "list_passcodes", {ATTR_ENTITY_ID: LOCK_ENTITY}, household_user
+        hass, DOMAIN, "list_passcodes", {ATTR_ENTITY_ID: LOCK_ENTITY}, hass_admin_user
     )
     assert response == {LOCK_ENTITY: {"passcodes": []}}
 
@@ -179,12 +166,12 @@ async def test_options_flow(
     config_entry: MockConfigEntry,
     mock_client: MagicMock,
 ) -> None:
-    """The options offer only non-admin people, and showing codes applies without a reload."""
+    """The options offer only non-admin people; credentials remain private."""
     await _setup(hass, config_entry)
     coordinator = config_entry.runtime_data
     await coordinator.async_add_passcode("482916", None, None, "Mama")
     await hass.async_block_till_done()
-    assert hass.states.get(PASSCODES).attributes["passcodes"][0]["code"] == "****16"
+    assert "passcodes" not in hass.states.get(PASSCODES).attributes
 
     result = await hass.config_entries.options.async_init(config_entry.entry_id)
     assert result["type"] is FlowResultType.FORM
@@ -197,36 +184,43 @@ async def test_options_flow(
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {CONF_ALLOWED_USERS: [household_user.id], CONF_SHOW_PASSCODES: True},
+        {CONF_ALLOWED_USERS: [household_user.id]},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     assert config_entry.options[CONF_ALLOWED_USERS] == [household_user.id]
     assert config_entry.runtime_data is coordinator  # applied without a reload
-    assert hass.states.get(PASSCODES).attributes["passcodes"][0]["code"] == "482916"
-    assert hass.states.get(DELETE_PICK).attributes["options"] == ["Mama (482916)"]
+    assert "passcodes" not in hass.states.get(PASSCODES).attributes
+    assert CONF_SHOW_PASSCODES not in config_entry.options
 
 
-async def test_masked_labels_stay_unique(
-    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+@pytest.mark.parametrize(
+    ("domain", "service", "data", "entity_id"),
+    [item for item in GUARDED if item[0] != LOCK_DOMAIN],
+)
+async def test_operator_cannot_manage(  # noqa: PLR0917
+    hass: HomeAssistant,
+    household_user: User,
+    config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    domain: str,
+    service: str,
+    data: dict[str, Any],
+    entity_id: str,
 ) -> None:
-    """Two codes that mask the same still get distinct delete labels, each to its own code."""
-    await _setup(hass, config_entry)
-    coordinator = config_entry.runtime_data
-    await coordinator.passcodes.async_add("111116", "Kid", None, None)
-    await coordinator.passcodes.async_add("222216", "Kid", None, None)
-    coordinator.async_update_listeners()
-    await hass.async_block_till_done()
-    options = hass.states.get(DELETE_PICK).attributes["options"]
-    assert options == ["Kid (****16)", "Kid (****16) #2"]
+    await _setup(hass, config_entry, **{CONF_ALLOWED_USERS: [household_user.id]})
+    with pytest.raises(Unauthorized):
+        await _call(hass, domain, service, {ATTR_ENTITY_ID: entity_id, **data}, household_user)
+    mock_client.connect.assert_not_awaited()
 
-    await hass.services.async_call(
-        "select",
-        "select_option",
-        {ATTR_ENTITY_ID: DELETE_PICK, "option": "Kid (****16) #2"},
-        blocking=True,
-    )
-    assert coordinator.draft.delete_code == "222216"
+
+@pytest.mark.parametrize("service", RESPONSE_SERVICES)
+async def test_operator_cannot_read_credentials(
+    hass: HomeAssistant, household_user: User, config_entry: MockConfigEntry, service: str
+) -> None:
+    await _setup(hass, config_entry, **{CONF_ALLOWED_USERS: [household_user.id]})
+    with pytest.raises(Unauthorized):
+        await _call(hass, DOMAIN, service, {ATTR_ENTITY_ID: LOCK_ENTITY}, household_user)
 
 
 def test_mask() -> None:
