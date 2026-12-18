@@ -36,6 +36,13 @@ ERR_NEW_DEVICE_LOGIN: Final = -1014
 KEEP_ALIVE_SECONDS: Final = 10.0
 DISCONNECT_DELAY_SECONDS: Final = 15.0
 
+# A successful control reply is an acknowledgement, not proof of bolt movement.
+# Read back on the same connection, allowing time for the motor to finish.
+# Never retry the lock/unlock command itself.
+STATE_CONFIRM_ATTEMPTS: Final = 3
+STATE_CONFIRM_INTERVAL: Final = 1.0
+STATE_CONFIRM_TIMEOUT: Final = 8.0
+
 # Prefixes of the TTLockError messages raised when the safe refuses the key
 # itself (wrong AES key, revoked or expired key, wrong admin password), as
 # opposed to a single command failing. These start a reauth flow.
@@ -65,8 +72,8 @@ LOG_SYNC_MIN_INTERVAL_SECONDS: Final = 60.0
 
 # Options. Admins can always operate the safe through Home Assistant; these users may too.
 CONF_ALLOWED_USERS: Final = "allowed_users"
-# Whether full passcodes show in states, labels and notifications, which every Home Assistant
-# user can read. Off: only the last two digits show.
+CONF_LOCATION: Final = "location"
+# Legacy option, removed during upgrade.
 CONF_SHOW_PASSCODES: Final = "show_passcodes"
 # Fired when someone who may not operate the safe tries to.
 EVENT_ACCESS_DENIED: Final = f"{DOMAIN}_access_denied"

@@ -36,7 +36,7 @@ SERVICE_LIST_PASSCODES: Final = "list_passcodes"
 SERVICE_LIST_FINGERPRINTS: Final = "list_fingerprints"
 
 # The keypad accepts 4 to 9 digits.
-_CODE = cv.matches_regex(r"^\d{4,9}$")
+_CODE = cv.matches_regex(r"^[0-9]{4,9}$")
 
 
 async def async_setup_entry(
@@ -123,27 +123,27 @@ class PopulifeLock(PopulifeEntity, LockEntity):
         name: str | None = None,
     ) -> None:
         """Add a keypad passcode, permanent unless `end` is given, optionally named."""
-        await self.async_check_access()
+        await self.async_check_access(admin_only=True)
         await self.coordinator.async_add_passcode(code, start, end, name)
 
     async def async_delete_passcode(self, code: str) -> None:
         """Delete a keypad passcode."""
-        await self.async_check_access()
+        await self.async_check_access(admin_only=True)
         await self.coordinator.async_delete_passcode(code)
 
     async def async_clear_passcodes(self) -> None:
         """Delete every keypad passcode."""
-        await self.async_check_access()
+        await self.async_check_access(admin_only=True)
         await self.coordinator.async_clear_passcodes()
 
     async def async_list_passcodes(self) -> ServiceResponse:
         """Return the keypad passcodes the safe reports."""
-        await self.async_check_access()
+        await self.async_check_access(admin_only=True)
         passcodes = await self.coordinator.async_list_passcodes()
         return {"passcodes": cast("list[JsonValueType]", passcodes)}
 
     async def async_list_fingerprints(self) -> ServiceResponse:
         """Return the enrolled fingerprints: slot and validity."""
-        await self.async_check_access()
+        await self.async_check_access(admin_only=True)
         fingerprints = await self.coordinator.async_list_fingerprints()
         return {"fingerprints": cast("list[JsonValueType]", fingerprints)}
