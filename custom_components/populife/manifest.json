@@ -34,8 +34,7 @@
     "ttlock_ble"
   ],
   "requirements": [
-    "ttlock-ble==0.4.0",
-    "httpx2>=2.14.0,<3"
+    "ttlock-ble==0.4.0"
   ],
   "version": "0.10.0"
 }
