@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createMockHass } from "../dev/mock-hass";
 import type { PopulifeHoldButton } from "../src/hold-button";
@@ -23,6 +23,84 @@ const text = (root: ParentNode, selector: string) =>
   [...root.querySelectorAll(selector)].map((el) => el.textContent.replace(/\s+/g, " ").trim());
 
 describe("panel", () => {
+  it("syncs a single clock even below the warning threshold", async () => {
+    const { hass, root, panel } = await mount();
+    expect(panel.shadowRoot?.querySelector(".sync-all")).toBeNull();
+    root.querySelector<HTMLButtonElement>(".sync-clock")?.click();
+    expect(hass.calls).toEqual([
+      { domain: "button", service: "press", data: { entity_id: "button.s8534_549605_sync_clock" } },
+    ]);
+    await vi.waitFor(() => {
+      expect(root.textContent).toContain("Synced");
+    });
+  });
+
+  it("syncs across locations, isolates failures and ignores duplicate presses", async () => {
+    const { hass, panel, root } = await mount({ multipleSafes: true, sameLocationSafe: true });
+    const service = vi.spyOn(hass, "callService").mockRejectedValueOnce(new Error("offline"));
+    const overview = panel.shadowRoot as ShadowRoot;
+    const all = overview.querySelector(".sync-all") as HTMLButtonElement;
+    all.click();
+    all.click();
+    await panel.updateComplete;
+    expect(all.disabled).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>(".sync-clock")?.disabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(all.disabled).toBe(false);
+    });
+    expect(service.mock.calls).toEqual([
+      ["button", "press", { entity_id: "button.s8534_549605_sync_clock" }],
+      ["button", "press", { entity_id: "button.archive_sync_clock" }],
+    ]);
+    expect(text(overview, ".sync_failed")).toEqual(["Sync failed"]);
+    expect(text(overview, ".sync_unavailable")).toEqual(["Clock sync unavailable"]);
+    expect(text(overview, ".sync_done")).toEqual(["Synced"]);
+    expect(overview.textContent).toContain("Clocks synced: 1 of 3");
+  });
+
+  it("skips unavailable buttons and reports the result in Russian", async () => {
+    const { hass, panel } = await mount({ multipleSafes: true, language: "ru" });
+    const archive = hass.states["button.archive_sync_clock"];
+    if (!archive) throw new Error("Missing mock");
+    archive.state = "unavailable";
+    const overview = panel.shadowRoot as ShadowRoot;
+    overview.querySelector<HTMLButtonElement>(".sync-all")?.click();
+    await vi.waitFor(() => {
+      expect(overview.textContent).toContain("Часы сверены: 1 из 2");
+    });
+    expect(hass.calls).toHaveLength(1);
+  });
+
+  it("limits simultaneous presses and stops queued work when admin access is lost", async () => {
+    const { hass, panel } = await mount({ multipleSafes: true, sameLocationSafe: true });
+    const third = panel._safes?.find((s) => s.entry_id === "studio-two-entry");
+    if (!third || !hass.user) throw new Error("Missing mock");
+    third.entities.sync_clock = "button.studio_clock";
+    hass.states["button.studio_clock"] = hass.states["button.archive_sync_clock"];
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const service = vi.spyOn(hass, "callService").mockReturnValue(pending);
+    panel.shadowRoot?.querySelector<HTMLButtonElement>(".sync-all")?.click();
+    await panel.updateComplete;
+    expect(service).toHaveBeenCalledTimes(2);
+    expect(panel.shadowRoot?.textContent).toContain("Waiting");
+    panel.hass = { ...hass, user: { ...hass.user, is_admin: false } };
+    await panel.updateComplete;
+    release();
+    await pending;
+    await panel.updateComplete;
+    expect(service).toHaveBeenCalledTimes(2);
+    expect(panel.shadowRoot?.querySelector(".sync-all")).toBeNull();
+  });
+
+  it("hides both actions without admin keys", async () => {
+    const { panel, root } = await mount({ multipleSafes: true, adminKey: false });
+    expect(panel.shadowRoot?.querySelector(".sync-all")).toBeNull();
+    expect(root.querySelector(".sync-clock")).toBeNull();
+  });
+
   it("shows the safe, its passcodes by name and the activity", async () => {
     const { root } = await mount();
     expect(text(root, ".state")).toEqual(["Locked"]);

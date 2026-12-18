@@ -29,13 +29,23 @@ import type { NewPasscode, PopulifePasscodeDialog } from "./passcode-dialog";
 import "./passcode-dialog";
 import { copyText } from "./clipboard";
 import { shared } from "./styles";
-import type { HassEntity, HomeAssistant, Operation, Passcode, PasscodeList, Safe } from "./types";
+import type {
+  ClockStatus,
+  HassEntity,
+  HomeAssistant,
+  Operation,
+  Passcode,
+  PasscodeList,
+  Safe,
+} from "./types";
 
 const ACTIVITY_DAYS = 7;
 const FILTERS: ActivityFilter[] = ["all", "unlocks", "failed", "alarms"];
 
 export class PopulifeSafeView extends LitElement {
   static override properties = {
+    syncBusy: { type: Boolean },
+    clockStatus: { attribute: false },
     hass: { attribute: false },
     safe: { attribute: false },
     narrow: { type: Boolean },
@@ -48,6 +58,8 @@ export class PopulifeSafeView extends LitElement {
     _confirm: { state: true },
   };
 
+  declare syncBusy: boolean;
+  declare clockStatus: ClockStatus | undefined;
   declare hass: HomeAssistant;
   declare safe: Safe;
   declare narrow: boolean;
@@ -184,7 +196,7 @@ export class PopulifeSafeView extends LitElement {
     );
   }
 
-  private press(button: "refresh" | "sync_clock"): Promise<boolean> {
+  private press(button: "refresh"): Promise<boolean> {
     const entityId = this.safe.entities[button];
     return this.run(button, () =>
       this.hass.callService("button", "press", { entity_id: entityId }),
@@ -450,7 +462,8 @@ export class PopulifeSafeView extends LitElement {
       );
     }
     const drift = Number(this.entity("clock_drift")?.state);
-    if (!Number.isNaN(drift)) {
+    const canSync = this.safe.can_operate && this.safe.admin_key && this.safe.entities.sync_clock;
+    if (Number.isFinite(drift) || canSync) {
       const off = Math.abs(drift) >= 60;
       tiles.push(
         html`<div class="stat ${off ? "warn" : "info"}">
@@ -458,17 +471,20 @@ export class PopulifeSafeView extends LitElement {
           <div class="stat-body">
             <div class="stat-label">${t("clock")}</div>
             <div class="stat-value">
-              ${off ? t("clock_drift_short", { seconds: Math.round(drift) }) : t("clock_ok")}
+              ${!Number.isFinite(drift) ? t("unknown") : off ? t("clock_drift_short", { seconds: Math.round(drift) }) : t("clock_ok")}
             </div>
             ${
-              off && this.safe.can_operate && this.safe.entities.sync_clock
+              canSync
                 ? html`<button
-                    class="link"
-                    ?disabled=${this._busy !== null}
-                    @click=${() => void this.press("sync_clock")}
-                  >
-                    ${t("sync_clock")}
-                  </button>`
+                      class="link sync-clock"
+                      ?disabled=${this._busy !== null || this.syncBusy}
+                      @click=${() => this.dispatchEvent(new CustomEvent("sync-clock"))}
+                    >
+                      ${t("sync_clock")}
+                    </button>
+                    <div class="small" role="status">
+                      ${this.clockStatus ? t(this.clockStatus) : nothing}
+                    </div>`
                 : nothing
             }
           </div>
@@ -1041,6 +1057,37 @@ export class PopulifeSafeView extends LitElement {
         justify-content: flex-start;
         min-height: 0;
         padding: 0;
+      }
+      .stat:has(.sync-clock) {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 4px 12px;
+      }
+      .stat:has(.sync-clock) .stat-body {
+        display: contents;
+      }
+      .stat:has(.sync-clock) .stat-icon {
+        grid-row: 1 / 3;
+      }
+      .stat:has(.sync-clock) .stat-value {
+        overflow-wrap: anywhere;
+      }
+      button.sync-clock,
+      .sync-clock + [role="status"] {
+        grid-column: 1 / -1;
+        overflow-wrap: anywhere;
+        text-align: center;
+        min-width: 0;
+      }
+      .sync-clock + [role="status"]:empty {
+        display: none;
+      }
+      button.sync-clock {
+        background: color-mix(in srgb, var(--c) 12%, transparent);
+        border-radius: 10px;
+        min-height: 40px;
+        justify-content: center;
+        margin-top: 4px;
       }
       button.link:hover:not([disabled]) {
         background: none;

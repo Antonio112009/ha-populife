@@ -92,6 +92,7 @@ export function createMockHass(options: MockOptions = {}): HomeAssistant & {
     [e.lock]: entity(e.lock, options.lockState ?? "locked"),
     [e.battery]: entity(e.battery, "86"),
     [e.signal]: entity(e.signal, "-64"),
+    [e.sync_clock]: entity(e.sync_clock, "unknown"),
     [e.clock_drift]: entity(e.clock_drift, String(options.clockDrift ?? 4.2)),
     [e.last_unlock]: entity(e.last_unlock, iso(lastUnlock)),
     [e.last_unlock_method]: entity(e.last_unlock_method, "keypad"),
@@ -110,9 +111,14 @@ export function createMockHass(options: MockOptions = {}): HomeAssistant & {
     can_operate: true,
     location: "Office",
     area: "Archive",
-    entities: { lock: "lock.archive_safe", battery: "sensor.archive_safe_battery" },
+    entities: {
+      sync_clock: "button.archive_sync_clock",
+      lock: "lock.archive_safe",
+      battery: "sensor.archive_safe_battery",
+    },
   };
   if (options.multipleSafes) {
+    states["button.archive_sync_clock"] = entity("button.archive_sync_clock", "unknown");
     states["lock.archive_safe"] = entity("lock.archive_safe", "locked");
     states["sensor.archive_safe_battery"] = entity("sensor.archive_safe_battery", "72");
   }

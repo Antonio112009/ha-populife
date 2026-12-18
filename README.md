@@ -63,7 +63,11 @@ Existing screenshots (0.7 series; management header and spacing changed in 0.8):
 - **Hold to unlock**: press and hold the round button until its ring fills; a tap locks. The
   state follows the safe live, with the last opening: *38 minutes ago · Mama · Keypad*.
 - **Status at a glance**: tiles for battery (with a level bar, coloured when low), signal bars,
-  clock drift with **Sync clock** when it's a minute or more off, and the auto-lock delay.
+  clock drift and the auto-lock delay. A drift of at least one minute is highlighted.
+- **Sync clock** sets one safe to Home Assistant's local time. With multiple safes, use
+  **Sync all clocks** above the safe list. Keep the panel open while it processes up to two
+  safes at a time. Each safe shows its result. A safe needs an admin key and an enabled
+  clock button. Use **Refresh** to read the clock again or **Sync clock** to retry one safe.
 - **Passcodes**: by name with a colour avatar, masked until revealed, when each was last used, a
   bar showing how much of a temporary code's window is left. Tap a code to copy it; **Share**
   opens the phone's share sheet (Telegram, WhatsApp, Messages, …) with a ready message, or copies
