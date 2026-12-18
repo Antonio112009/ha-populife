@@ -152,3 +152,6 @@ export interface HealthSafe {
   last_ble_contact: string | null;
   records: HealthRecord[];
 }
+
+export type ClockStatus =
+  "sync_waiting" | "sync_running" | "sync_done" | "sync_failed" | "sync_unavailable";
