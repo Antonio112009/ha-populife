@@ -6,10 +6,10 @@ from collections.abc import Generator
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
-from ttlock_ble import CloudError, TTLockError
+from ttlock_ble import CloudConnectionError, CloudError, TTLockError
 from ttlock_ble.crypto import decode_password
 
 from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER
@@ -225,7 +225,7 @@ async def test_cloud_new_device_verification(hass: HomeAssistant, mock_cloud: Ma
     )
     assert result["errors"] == {"base": "invalid_code"}
 
-    mock_cloud.validate_new_device.side_effect = httpx.ConnectError("down")
+    mock_cloud.validate_new_device.side_effect = CloudConnectionError({"message": "down"})
     result = await hass.config_entries.flow.async_configure(
         flow_id, {CONF_VERIFICATION_CODE: "000000"}
     )
@@ -244,7 +244,8 @@ async def test_cloud_new_device_verification(hass: HomeAssistant, mock_cloud: Ma
     [
         (CloudError({"errorCode": 10003, "errmsg": "bad password"}), "invalid_auth"),
         (CloudError({"errmsg": "no code"}), "invalid_auth"),
-        (httpx.ConnectError("down"), "cannot_connect"),
+        (CloudError({"http_status": 503}), "cannot_connect"),
+        (CloudConnectionError({"message": "down"}), "cannot_connect"),
     ],
 )
 async def test_cloud_login_errors(
@@ -268,7 +269,9 @@ async def test_cloud_verification_code_request_fails(
     """Failing to send the verification code is a connection error."""
     flow_id = await _open_step(hass, "cloud")
     mock_cloud.login.side_effect = CloudError({"errorCode": "-1014"})
-    mock_cloud.request_login_verification_code.side_effect = httpx.ConnectError("down")
+    mock_cloud.request_login_verification_code.side_effect = CloudConnectionError(
+        {"message": "down"}
+    )
     result = await hass.config_entries.flow.async_configure(flow_id, CLOUD_INPUT)
     assert result["errors"] == {"base": "cannot_connect"}
 
@@ -285,7 +288,7 @@ async def test_cloud_lock_not_in_account(hass: HomeAssistant, mock_cloud: MagicM
 async def test_cloud_list_keys_fails(hass: HomeAssistant, mock_cloud: MagicMock) -> None:
     """A failing key sync is a connection error."""
     flow_id = await _open_step(hass, "cloud")
-    mock_cloud.list_keys.side_effect = httpx.ReadTimeout("slow")
+    mock_cloud.list_keys.side_effect = CloudConnectionError({"message": "slow"})
     result = await hass.config_entries.flow.async_configure(flow_id, CLOUD_INPUT)
     assert result["errors"] == {"base": "cannot_connect"}
 
@@ -624,3 +627,144 @@ async def test_manual_flag_position(hass: HomeAssistant, mock_flow_client: Magic
         flow_id, {**MANUAL_INPUT, CONF_FLAG_POS: 3.0}
     )
     assert result["data"][CONF_KEY]["lockFlagPos"] == 3
+
+
+async def test_cloud_discovery_error(hass: HomeAssistant, mock_cloud: MagicMock) -> None:
+    """A site discovery failure is not an invalid username or password."""
+    flow_id = await _open_step(hass, "cloud")
+    mock_cloud.discover_site.side_effect = CloudError({"errorCode": 123})
+    result = await hass.config_entries.flow.async_configure(flow_id, CLOUD_INPUT)
+    assert result["errors"] == {"base": "cannot_connect"}
+    mock_cloud.login.assert_not_awaited()
+
+
+async def test_cloud_login_after_verification_failure(
+    hass: HomeAssistant, mock_cloud: MagicMock
+) -> None:
+    """A login error after an accepted code is not an invalid code."""
+    flow_id = await _open_step(hass, "cloud")
+    mock_cloud.login.side_effect = [
+        CloudError({"errorCode": -1014}),
+        CloudError({"errorCode": 10003}),
+        None,
+    ]
+    result = await hass.config_entries.flow.async_configure(flow_id, CLOUD_INPUT)
+    assert result["step_id"] == "cloud_verify"
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_VERIFICATION_CODE: "123456"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+    # The one-time code was already accepted. No second validation on retry.
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {CONF_VERIFICATION_CODE: "123456"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    mock_cloud.validate_new_device.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("failed_request", "needs_code"),
+    [
+        ("getCountryAndSiteInfo", False),
+        ("login", False),
+        ("sendValidationCode", True),
+        ("loginNewDeviceValidation", True),
+        ("syncDataPage", False),
+        ("login_after_validation", True),
+        ("sync_after_validation", True),
+    ],
+)
+async def test_cloud_real_transport_failures(
+    hass: HomeAssistant, failed_request: str, *, needs_code: bool
+) -> None:
+    """Exercise the real SDK's httpx2 transport wrapping, not a mocked TTLockCloud."""
+    logins = 0
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        nonlocal logins
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        if endpoint == "login":
+            logins += 1
+            if needs_code and logins == 1:
+                return httpx2.Response(200, json={"errorCode": -1014})
+            if logins > 1 and failed_request == "login_after_validation":
+                msg = "test timeout"
+                raise httpx2.ReadTimeout(msg, request=request)
+        if endpoint == failed_request or (
+            endpoint == "syncDataPage" and failed_request == "sync_after_validation"
+        ):
+            msg = "test outage"
+            raise httpx2.ConnectError(msg, request=request)
+        if endpoint == "login":
+            return httpx2.Response(200, json={"uid": 1, "accessToken": "fake"})
+        return httpx2.Response(200, json={})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        with (
+            patch(
+                "custom_components.populife.config_flow.async_get_cloud_http_client",
+                return_value=client,
+            ),
+            patch("ttlock_ble.cloud.load_uniqueid", return_value="test-install"),
+        ):
+            flow_id = await _open_step(hass, "cloud")
+            result = await hass.config_entries.flow.async_configure(flow_id, CLOUD_INPUT)
+            if needs_code and failed_request != "sendValidationCode":
+                assert result["step_id"] == "cloud_verify"
+                result = await hass.config_entries.flow.async_configure(
+                    flow_id, {CONF_VERIFICATION_CODE: "123456"}
+                )
+            assert result["type"] is FlowResultType.FORM
+            assert result["errors"] == {"base": "cannot_connect"}
+            assert not client.is_closed
+
+
+async def test_cloud_real_transport_success(hass: HomeAssistant) -> None:
+    """Import a real decoded key after new-device verification and regional discovery."""
+    calls: list[str] = []
+    cloud_key = make_key(admin=True).to_dict()
+    cloud_key["lockKey"] = cloud_encode("123456789")
+    cloud_key["adminPwd"] = cloud_encode("987654321")
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        endpoint = request.url.path.rsplit("/", 1)[-1]
+        calls.append(endpoint)
+        if endpoint == "getCountryAndSiteInfo":
+            return httpx2.Response(200, json={"siteId": 1, "countryId": 2})
+        if endpoint == "login":
+            if calls.count("login") == 1:
+                return httpx2.Response(200, json={"errorCode": -1014})
+            return httpx2.Response(200, json={"uid": 42, "accessToken": "fake-token"})
+        if endpoint == "syncDataPage":
+            return httpx2.Response(200, json={"keyInfos": [cloud_key], "pages": 1})
+        return httpx2.Response(200, json={})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+        with (
+            patch(
+                "custom_components.populife.config_flow.async_get_cloud_http_client",
+                return_value=client,
+            ),
+            patch("ttlock_ble.cloud.load_uniqueid", return_value="test-install"),
+        ):
+            flow_id = await _open_step(hass, "cloud")
+            result = await hass.config_entries.flow.async_configure(flow_id, CLOUD_INPUT)
+            assert result["step_id"] == "cloud_verify"
+            result = await hass.config_entries.flow.async_configure(
+                flow_id, {CONF_VERIFICATION_CODE: "123456"}
+            )
+            assert result["type"] is FlowResultType.CREATE_ENTRY
+            assert result["data"][CONF_KEY]["unlockKey"] == "123456789"
+            assert result["data"][CONF_KEY]["adminPs"] == "987654321"
+            assert "hunter2" not in str(result["data"])
+            assert "fake-token" not in str(result["data"])
+            assert not client.is_closed
+    assert calls == [
+        "getCountryAndSiteInfo",
+        "login",
+        "sendValidationCode",
+        "loginNewDeviceValidation",
+        "login",
+        "syncDataPage",
+    ]

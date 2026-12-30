@@ -1,4 +1,4 @@
-"""Names for keypad passcodes, the passcode console's form, and code generation.
+"""Names for keypad passcodes and code generation.
 
 The safe stores a passcode's digits, type and validity, but no name. Home Assistant keeps the
 name (who a permanent code belongs to, or what a temporary one is for) next to the code, so
@@ -7,8 +7,6 @@ the console can list codes by name and the operation log can say who opened the 
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-import datetime as dt
 import secrets
 from typing import TYPE_CHECKING, Any, Final
 
@@ -19,6 +17,7 @@ from .const import DOMAIN
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    import datetime as dt
 
     from homeassistant.core import HomeAssistant
 
@@ -31,25 +30,6 @@ _GENERATE_ATTEMPTS: Final = 200
 
 TYPE_PERMANENT: Final = "permanent"
 TYPE_TIMED: Final = "timed"
-PASSCODE_TYPES: Final = (TYPE_PERMANENT, TYPE_TIMED)
-
-
-@dataclass(slots=True)
-class PasscodeDraft:
-    """What the console's form holds until "Add passcode" is pressed."""
-
-    name: str = ""
-    code: str = ""
-    type: str = TYPE_PERMANENT
-    start: dt.datetime | None = None
-    end: dt.datetime | None = None
-    delete_code: str | None = None
-
-    def reset_window(self) -> None:
-        """Default a temporary code to the next 24 hours, starting at the current minute."""
-        now = dt_util.now().replace(second=0, microsecond=0)
-        self.start = now
-        self.end = now + dt.timedelta(days=1)
 
 
 def conflicts(code: str, others: Iterable[str]) -> bool:
@@ -83,7 +63,7 @@ class PasscodeBook:
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         """Initialize the book; call `async_load` before use."""
         self._store: Store[dict[str, Any]] = Store(
-            hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.passcodes"
+            hass, STORAGE_VERSION, f"{DOMAIN}.{entry_id}.passcodes", private=True
         )
         self._codes: dict[str, dict[str, str | None]] = {}
 

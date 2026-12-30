@@ -12,11 +12,12 @@ export const shared = css`
     border-radius: var(--ha-card-border-radius, 12px);
     border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color));
     box-shadow: var(--ha-card-box-shadow, none);
-    padding: 16px;
+    padding: 20px;
   }
   h2 {
     font-size: 1.15rem;
-    font-weight: 500;
+    font-weight: 600;
+    letter-spacing: -0.015em;
     margin: 0;
   }
   .card-header {
@@ -36,7 +37,7 @@ export const shared = css`
     align-items: center;
     background: none;
     border: 1px solid var(--divider-color);
-    border-radius: 18px;
+    border-radius: 12px;
     color: var(--primary-text-color);
     cursor: pointer;
     display: inline-flex;

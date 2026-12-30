@@ -29,13 +29,23 @@ import type { NewPasscode, PopulifePasscodeDialog } from "./passcode-dialog";
 import "./passcode-dialog";
 import { copyText } from "./clipboard";
 import { shared } from "./styles";
-import type { HassEntity, HomeAssistant, Operation, Passcode, PasscodeList, Safe } from "./types";
+import type {
+  ClockStatus,
+  HassEntity,
+  HomeAssistant,
+  Operation,
+  Passcode,
+  PasscodeList,
+  Safe,
+} from "./types";
 
 const ACTIVITY_DAYS = 7;
 const FILTERS: ActivityFilter[] = ["all", "unlocks", "failed", "alarms"];
 
 export class PopulifeSafeView extends LitElement {
   static override properties = {
+    syncBusy: { type: Boolean },
+    clockStatus: { attribute: false },
     hass: { attribute: false },
     safe: { attribute: false },
     narrow: { type: Boolean },
@@ -48,6 +58,8 @@ export class PopulifeSafeView extends LitElement {
     _confirm: { state: true },
   };
 
+  declare syncBusy: boolean;
+  declare clockStatus: ClockStatus | undefined;
   declare hass: HomeAssistant;
   declare safe: Safe;
   declare narrow: boolean;
@@ -90,6 +102,8 @@ export class PopulifeSafeView extends LitElement {
   override willUpdate(changed: PropertyValues<this>): void {
     if (changed.has("safe")) {
       this._list = null;
+      this._revealed = new Set();
+      this._copied = null;
       this._operations = null;
       this.watched = "";
     }
@@ -107,13 +121,19 @@ export class PopulifeSafeView extends LitElement {
     void this.loadActivity();
   }
 
+  private canManage(): boolean {
+    return this.hass.user?.is_admin === true && this.safe.can_operate;
+  }
+
   private async loadPasscodes(): Promise<void> {
-    if (!this.safe.can_operate) return;
+    if (!this.canManage()) return;
+    const entryId = this.safe.entry_id;
     try {
-      this._list = await this.hass.callWS<PasscodeList>({
+      const list = await this.hass.callWS<PasscodeList>({
         type: "populife/passcodes",
-        entry_id: this.safe.entry_id,
+        entry_id: entryId,
       });
+      if (this.isConnected && this.canManage() && this.safe.entry_id === entryId) this._list = list;
     } catch (error) {
       this.toast(this.t("failed", { error: errorText(error) }));
     }
@@ -169,13 +189,14 @@ export class PopulifeSafeView extends LitElement {
 
   private async setLocked(locked: boolean): Promise<void> {
     const lock = this.safe.entities.lock;
-    if (!lock) return;
+    const state = this.entity("lock")?.state;
+    if (!lock || this._busy !== null || (state !== "locked" && state !== "unlocked")) return;
     await this.run("lock", () =>
       this.hass.callService("lock", locked ? "lock" : "unlock", { entity_id: lock }),
     );
   }
 
-  private press(button: "refresh" | "sync_clock"): Promise<boolean> {
+  private press(button: "refresh"): Promise<boolean> {
     const entityId = this.safe.entities[button];
     return this.run(button, () =>
       this.hass.callService("button", "press", { entity_id: entityId }),
@@ -184,7 +205,8 @@ export class PopulifeSafeView extends LitElement {
 
   private async addPasscode(passcode: NewPasscode): Promise<void> {
     const data: Record<string, unknown> = {
-      entity_id: this.safe.entities.lock,
+      type: "populife/add_passcode",
+      entry_id: this.safe.entry_id,
       code: passcode.code,
     };
     if (passcode.name) data.name = passcode.name;
@@ -194,7 +216,7 @@ export class PopulifeSafeView extends LitElement {
     }
     // Errors propagate so the dialog stays open; the toast says why.
     try {
-      await this.hass.callService("populife", "add_passcode", data);
+      await this.hass.callWS(data);
     } catch (error) {
       this.toast(this.t("failed", { error: errorText(error) }));
       throw error;
@@ -209,8 +231,9 @@ export class PopulifeSafeView extends LitElement {
       await this.confirm(t("confirm_delete", { name }), t("confirm_delete_text"), t("delete"), true)
     ) {
       const ok = await this.run(`delete:${passcode.code}`, () =>
-        this.hass.callService("populife", "delete_passcode", {
-          entity_id: this.safe.entities.lock,
+        this.hass.callWS({
+          type: "populife/delete_passcode",
+          entry_id: this.safe.entry_id,
           code: passcode.code,
         }),
       );
@@ -270,6 +293,7 @@ export class PopulifeSafeView extends LitElement {
   }
 
   override render() {
+    if (!this.hass.user?.is_admin) return nothing;
     return html`
       <div class="layout ${this.narrow ? "narrow" : ""}">
         ${this.renderHero()}
@@ -315,9 +339,10 @@ export class PopulifeSafeView extends LitElement {
     const t = this.t;
     const state = this.entity("lock")?.state ?? "unavailable";
     const locked = state === "locked";
-    const moving = state === "locking" || state === "unlocking";
+    const unlocked = state === "unlocked";
+    const known = locked || unlocked;
     const reachable = state !== "unavailable";
-    const tone = locked ? "locked" : reachable ? "open" : "gone";
+    const tone = locked ? "locked" : unlocked ? "open" : "gone";
     const stateLabel =
       state === "locked" || state === "unlocked" || state === "locking" || state === "unlocking"
         ? t(state)
@@ -329,7 +354,7 @@ export class PopulifeSafeView extends LitElement {
         <div class="hero-main">
           <div class="hero-badge">
             <ha-icon
-              icon=${locked ? "mdi:lock" : reachable ? "mdi:lock-open-variant" : "mdi:lock-question"}
+              icon=${locked ? "mdi:lock" : unlocked ? "mdi:lock-open-variant" : "mdi:lock-question"}
             ></ha-icon>
           </div>
           <div class="hero-text">
@@ -349,19 +374,20 @@ export class PopulifeSafeView extends LitElement {
                   : nothing
               }
             </div>
-            <div class="state">${stateLabel}</div>
+            <div class="state" role="status">${stateLabel}</div>
+            <div class="reported">${t("reported_state")}</div>
             <div class="last">${this.renderLastOpened()}</div>
           </div>
           ${
-            this.safe.can_operate
+            this.safe.can_operate && known
               ? html`<populife-hold-button
                   class="action ${locked ? "" : "attention"}"
                   icon=${locked ? "mdi:lock-open-variant" : "mdi:lock"}
                   label=${locked ? t("unlock") : t("lock")}
                   hint=${locked ? t("hold_to_unlock") : t("tap_to_lock")}
                   ?hold=${locked}
-                  ?disabled=${!reachable || moving}
-                  ?busy=${this._busy === "lock" || moving}
+                  ?disabled=${this._busy !== null}
+                  ?busy=${this._busy === "lock"}
                   @activate=${() => void this.setLocked(!locked)}
                 ></populife-hold-button>`
               : nothing
@@ -436,7 +462,8 @@ export class PopulifeSafeView extends LitElement {
       );
     }
     const drift = Number(this.entity("clock_drift")?.state);
-    if (!Number.isNaN(drift)) {
+    const canSync = this.safe.can_operate && this.safe.admin_key && this.safe.entities.sync_clock;
+    if (Number.isFinite(drift) || canSync) {
       const off = Math.abs(drift) >= 60;
       tiles.push(
         html`<div class="stat ${off ? "warn" : "info"}">
@@ -444,17 +471,20 @@ export class PopulifeSafeView extends LitElement {
           <div class="stat-body">
             <div class="stat-label">${t("clock")}</div>
             <div class="stat-value">
-              ${off ? t("clock_drift_short", { seconds: Math.round(drift) }) : t("clock_ok")}
+              ${!Number.isFinite(drift) ? t("unknown") : off ? t("clock_drift_short", { seconds: Math.round(drift) }) : t("clock_ok")}
             </div>
             ${
-              off && this.safe.can_operate && this.safe.entities.sync_clock
+              canSync
                 ? html`<button
-                    class="link"
-                    ?disabled=${this._busy !== null}
-                    @click=${() => void this.press("sync_clock")}
-                  >
-                    ${t("sync_clock")}
-                  </button>`
+                      class="link sync-clock"
+                      ?disabled=${this._busy !== null || this.syncBusy}
+                      @click=${() => this.dispatchEvent(new CustomEvent("sync-clock"))}
+                    >
+                      ${t("sync_clock")}
+                    </button>
+                    <div class="small" role="status">
+                      ${this.clockStatus ? t(this.clockStatus) : nothing}
+                    </div>`
                 : nothing
             }
           </div>
@@ -777,8 +807,8 @@ export class PopulifeSafeView extends LitElement {
         gap: 16px;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         margin: 0 auto;
-        max-width: 1120px;
-        padding: 16px;
+        max-width: 1200px;
+        padding: 24px;
       }
       .layout.narrow {
         grid-template-columns: minmax(0, 1fr);
@@ -822,7 +852,7 @@ export class PopulifeSafeView extends LitElement {
           ),
           var(--ha-card-background, var(--card-background-color, #fff));
         overflow: hidden;
-        padding: 20px;
+        padding: clamp(18px, 3vw, 30px);
       }
       .tone-locked {
         --tone: var(--state-lock-locked-color, var(--success-color, #43a047));
@@ -842,13 +872,13 @@ export class PopulifeSafeView extends LitElement {
       .hero-badge {
         align-items: center;
         background: color-mix(in srgb, var(--tone) 18%, transparent);
-        border-radius: 22px;
+        border-radius: 26px;
         color: var(--tone);
         display: flex;
         flex: none;
-        height: 72px;
+        height: 84px;
         justify-content: center;
-        width: 72px;
+        width: 84px;
       }
       .hero-badge ha-icon {
         --mdc-icon-size: 40px;
@@ -886,6 +916,10 @@ export class PopulifeSafeView extends LitElement {
         font-weight: 600;
         letter-spacing: -0.02em;
         line-height: 1.1;
+      }
+      .reported {
+        font-size: 0.76rem;
+        color: var(--secondary-text-color);
       }
       .last {
         align-items: center;
@@ -927,8 +961,8 @@ export class PopulifeSafeView extends LitElement {
       .stats {
         display: grid;
         gap: 10px;
-        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-        margin-top: 18px;
+        grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+        margin-top: 22px;
       }
       .stat {
         --c: var(--primary-color);
@@ -1023,6 +1057,37 @@ export class PopulifeSafeView extends LitElement {
         justify-content: flex-start;
         min-height: 0;
         padding: 0;
+      }
+      .stat:has(.sync-clock) {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 4px 12px;
+      }
+      .stat:has(.sync-clock) .stat-body {
+        display: contents;
+      }
+      .stat:has(.sync-clock) .stat-icon {
+        grid-row: 1 / 3;
+      }
+      .stat:has(.sync-clock) .stat-value {
+        overflow-wrap: anywhere;
+      }
+      button.sync-clock,
+      .sync-clock + [role="status"] {
+        grid-column: 1 / -1;
+        overflow-wrap: anywhere;
+        text-align: center;
+        min-width: 0;
+      }
+      .sync-clock + [role="status"]:empty {
+        display: none;
+      }
+      button.sync-clock {
+        background: color-mix(in srgb, var(--c) 12%, transparent);
+        border-radius: 10px;
+        min-height: 40px;
+        justify-content: center;
+        margin-top: 4px;
       }
       button.link:hover:not([disabled]) {
         background: none;

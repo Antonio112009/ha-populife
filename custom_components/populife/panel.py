@@ -18,7 +18,9 @@ if TYPE_CHECKING:
 
 PANEL_URL_PATH: Final = DOMAIN
 PANEL_ELEMENT: Final = "populife-panel"
-PANEL_TITLE: Final = "Safe"
+PANEL_TITLE: Final = "Safe administration"
+ACCESS_URL_PATH: Final = f"{DOMAIN}-access"
+ACCESS_PANEL_ELEMENT: Final = "populife-access-panel"
 PANEL_ICON: Final = "mdi:safe-square-outline"
 STATIC_URL: Final = f"/{DOMAIN}_static"
 PANEL_FILE: Final = Path(__file__).parent / "frontend" / "populife-panel.js"
@@ -46,7 +48,16 @@ async def async_add_panel(hass: HomeAssistant, version: str) -> None:
         sidebar_icon=PANEL_ICON,
         # The version busts the browser cache after every update.
         module_url=f"{STATIC_URL}/{PANEL_FILE.name}?v={version}",
-        # Allowed non-admin users use it too; it shows nothing to anyone else.
+        # Management is admin-only, independently of per-lock operation rights.
+        require_admin=True,
+    )
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=ACCESS_URL_PATH,
+        webcomponent_name=ACCESS_PANEL_ELEMENT,
+        sidebar_title="Safes",
+        sidebar_icon=PANEL_ICON,
+        module_url=f"{STATIC_URL}/{PANEL_FILE.name}?v={version}",
         require_admin=False,
     )
     hass.data[DATA_PANEL] = True
@@ -59,3 +70,4 @@ def async_remove_panel(hass: HomeAssistant) -> None:
     from homeassistant.components import frontend  # noqa: PLC0415 - after_dependencies
 
     frontend.async_remove_panel(hass, PANEL_URL_PATH)
+    frontend.async_remove_panel(hass, ACCESS_URL_PATH)

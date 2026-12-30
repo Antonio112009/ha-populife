@@ -69,6 +69,7 @@ export class PopulifePasscodeDialog extends LitElement {
    * `host` is where a copy fallback may put its textarea (the page behind a modal is inert).
    */
   onShare: ((passcode: NewPasscode, share: boolean, host: Node) => Promise<boolean>) | null = null;
+  private generation = 0;
   private copiedTimer?: ReturnType<typeof setTimeout>;
 
   constructor() {
@@ -78,6 +79,7 @@ export class PopulifePasscodeDialog extends LitElement {
   }
 
   private reset(): void {
+    this.generation++;
     this._name = "";
     this._code = "";
     this._temporary = false;
@@ -141,11 +143,22 @@ export class PopulifePasscodeDialog extends LitElement {
   }
 
   private async generate(): Promise<void> {
-    const { code } = await this.hass.callWS<{ code: string }>({
-      type: "populife/generate",
-      entry_id: this.safe.entry_id,
-    });
-    this._code = code;
+    const generation = ++this.generation;
+    try {
+      const { code } = await this.hass.callWS<{ code: string }>({
+        type: "populife/generate",
+        entry_id: this.safe.entry_id,
+      });
+      if (this.isConnected && generation === this.generation) this._code = code;
+    } catch {
+      this.dispatchEvent(
+        new CustomEvent("hass-notification", {
+          detail: { message: this.t("load_error") },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    }
   }
 
   private draft(): NewPasscode {
@@ -165,13 +178,14 @@ export class PopulifePasscodeDialog extends LitElement {
     }
     this._busy = true;
     const passcode = this.draft();
+    const generation = this.generation;
     try {
       await this.onSubmit(passcode);
-      this._added = passcode;
+      if (generation === this.generation) this._added = passcode;
     } catch {
       // The panel has shown why; keep the form so it can be fixed.
     } finally {
-      this._busy = false;
+      if (generation === this.generation) this._busy = false;
     }
   }
 
@@ -197,7 +211,12 @@ export class PopulifePasscodeDialog extends LitElement {
   }
 
   override render() {
-    return html`<dialog aria-labelledby="heading">
+    return html`<dialog
+      aria-labelledby="heading"
+      @close=${() => {
+        this.reset();
+      }}
+    >
       ${this._added ? this.renderAdded(this._added) : this.renderForm()}
     </dialog>`;
   }

@@ -124,14 +124,14 @@
     "step": {
       "init": {
         "title": "Who may operate the safe",
-        "description": "Home Assistant lets every user operate every device, so the safe checks for itself. Admins can always lock, unlock and manage passcodes; pick the other people who may too. Automations are not restricted.",
+        "description": "Home Assistant lets every user operate every device, so the safe checks for itself. Admins can always lock, unlock and manage passcodes; pick the other people who may lock and unlock. Credential management and settings are restricted to admins; trusted automations without a user remain supported.",
         "data": {
-          "allowed_users": "Allowed users",
-          "show_passcodes": "Show full passcodes"
+          "allowed_users": "Allowed operators for this safe",
+          "location": "Site / location (optional)"
         },
         "data_description": {
-          "allowed_users": "People who are not admins but may lock, unlock and manage passcodes from Home Assistant.",
-          "show_passcodes": "Every Home Assistant user can read entity states. When off, the passcode list, the delete picker and the notification show only the last two digits."
+          "allowed_users": "People who may view, lock and unlock this safe in the Safes page, without management or PIN access.",
+          "location": "Optional grouping above the Home Assistant Area, e.g. Hague House or Office."
         }
       }
     }
@@ -143,15 +143,6 @@
       },
       "refresh": {
         "name": "Refresh"
-      },
-      "passcode_generate": {
-        "name": "Generate passcode"
-      },
-      "passcode_add": {
-        "name": "Add passcode"
-      },
-      "passcode_delete_selected": {
-        "name": "Delete passcode"
       }
     },
     "event": {
@@ -253,38 +244,18 @@
           "medium_high": "Medium high",
           "high": "High"
         }
-      },
-      "passcode_type": {
-        "name": "Passcode type",
-        "state": {
-          "permanent": "Permanent",
-          "timed": "Temporary"
-        }
-      },
-      "passcode_delete": {
-        "name": "Passcode to delete"
-      }
-    },
-    "text": {
-      "passcode_name": {
-        "name": "Passcode name"
-      },
-      "passcode_code": {
-        "name": "Passcode"
-      }
-    },
-    "datetime": {
-      "passcode_start": {
-        "name": "Passcode valid from"
-      },
-      "passcode_end": {
-        "name": "Passcode valid until"
       }
     }
   },
   "exceptions": {
     "command_failed": {
       "message": "The safe did not complete the command: {error}"
+    },
+    "state_unconfirmed": {
+      "message": "The safe's bolt state could not be confirmed. Check the safe physically before trying again."
+    },
+    "state_mismatch": {
+      "message": "The safe acknowledged the command, but it reports {actual} instead of {expected}. Check the safe physically."
     },
     "device_not_found": {
       "message": "No connectable Bluetooth adapter or proxy can reach {address}. Touch the keypad to wake the safe and try again."
@@ -305,13 +276,14 @@
       "message": "A passcode has 4 to 9 digits."
     },
     "passcode_conflict": {
-      "message": "{code} clashes with another passcode: one starts with the other, so the keypad would accept the shorter one. Pick another code."
-    },
-    "passcode_missing": {
-      "message": "Fill in the passcode first, or press Generate passcode."
+      "message": "The code clashes with another passcode: one starts with the other. Pick another code."
     }
   },
   "issues": {
+    "command_unconfirmed": {
+      "title": "Check {name}: command not confirmed",
+      "description": "The requested state was {expected}; the safe reported {actual}. Physically inspect the safe before retrying. Review Populife → Diagnostics for the command history. This warning clears after a later firmware-confirmed lock or unlock; firmware confirmation is not independent physical proof."
+    },
     "low_battery": {
       "title": "{name} battery is low",
       "description": "The battery of {name} is at {battery}%. Replace the batteries soon so the safe keeps opening; keep a physical way in until then."

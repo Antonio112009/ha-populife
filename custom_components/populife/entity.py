@@ -42,8 +42,12 @@ class PopulifeEntity(PassiveBluetoothCoordinatorEntity[PopulifeCoordinator]):
             return user.name if user is not None and user.name else None
         return AUTOMATION if context.parent_id is not None else None
 
-    async def async_check_access(self) -> None:
+    async def async_check_access(self, *, admin_only: bool = False) -> None:
         """Refuse the running action unless no user, an admin or an allowed user started it."""
         await async_check_access(
-            self.hass, self.coordinator.config_entry, self._context, self.entity_id
+            self.hass,
+            self.coordinator.config_entry,
+            self._context,
+            self.entity_id,
+            admin_only=admin_only,
         )

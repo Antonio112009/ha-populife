@@ -10,13 +10,21 @@ an existing entry through the same cloud and manual steps.
 from __future__ import annotations
 
 from dataclasses import replace
+from http import HTTPStatus
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from bleak.exc import BleakError
-import httpx
 import probatio
-from ttlock_ble import CloudError, LockVersion, TTLockClient, TTLockCloud, TTLockError, VirtualKey
+from ttlock_ble import (
+    CloudConnectionError,
+    CloudError,
+    LockVersion,
+    TTLockClient,
+    TTLockCloud,
+    TTLockError,
+    VirtualKey,
+)
 from ttlock_ble.crypto import hex_key_to_bytes
 
 from homeassistant.components.bluetooth import (
@@ -34,7 +42,6 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_ADDRESS, CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import callback
-from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.selector import (
     BooleanSelector,
     NumberSelector,
@@ -49,6 +56,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from .cloud_http import async_get_cloud_http_client
 from .const import (
     CONF_ADMIN_PASSWORD,
     CONF_AES_KEY,
@@ -57,9 +65,9 @@ from .const import (
     CONF_FLAG_POS,
     CONF_GROUP_ID,
     CONF_KEY,
+    CONF_LOCATION,
     CONF_LOCK_DATA,
     CONF_ORG_ID,
-    CONF_SHOW_PASSCODES,
     CONF_UNLOCK_KEY,
     CONF_VERIFICATION_CODE,
     DEFAULT_GROUP_ID,
@@ -131,6 +139,19 @@ def _cloud_error_code(err: CloudError) -> int | None:
     return None
 
 
+def _cloud_response_error(err: CloudError, rejected: str) -> str:
+    """Classify HTTP outages when the SDK exposes the response status."""
+    try:
+        status = int(str(err.body.get("http_status")))
+    except ValueError:
+        return rejected
+    if status in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS) or (
+        status >= HTTPStatus.INTERNAL_SERVER_ERROR
+    ):
+        return "cannot_connect"
+    return rejected
+
+
 class PopulifeConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Populife."""
 
@@ -150,6 +171,7 @@ class PopulifeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._cloud: TTLockCloud | None = None
         self._email = ""
         self._password = ""
+        self._cloud_verified = False
         self._menu_step = "method"
 
     @property
@@ -269,44 +291,86 @@ class PopulifeConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"name": self._name},
         )
 
+    def _clear_cloud(self) -> None:
+        """Discard flow-local credentials; the HTTP pool belongs to HA."""
+        self._cloud = None
+        self._email = self._password = ""
+        self._cloud_verified = False
+
+    async def _async_login_cloud(self) -> str | None:
+        """Log in, returning an error key or the verification step marker."""
+        assert self._cloud is not None
+        try:
+            await self._cloud.login(self._email, self._password)
+        except CloudConnectionError, ValueError:
+            return "cannot_connect"
+        except CloudError as err:
+            if _cloud_error_code(err) != ERR_NEW_DEVICE_LOGIN:
+                return _cloud_response_error(err, "invalid_auth")
+            try:
+                await self._cloud.request_login_verification_code(self._email)
+            except CloudError, ValueError:
+                return "cannot_connect"
+            return "verify"
+        return None
+
     async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Import the key from a TTLock-family cloud account."""
         errors: dict[str, str] = {}
         if user_input is not None and user_input.get(CONF_BACK):
+            self._clear_cloud()
             return self._async_show_methods()
         if user_input is not None and not (
             errors := _missing(user_input, CONF_EMAIL, CONF_PASSWORD)
         ):
+            self._clear_cloud()
             self._email = user_input[CONF_EMAIL].strip()
             self._password = user_input[CONF_PASSWORD]
-            cloud = self._cloud = TTLockCloud(client=get_async_client(self.hass))
+            self._cloud = TTLockCloud(client=async_get_cloud_http_client(self.hass))
             try:
-                await cloud.discover_site()
-                await cloud.login(self._email, self._password)
-            except CloudError as err:
-                if _cloud_error_code(err) != ERR_NEW_DEVICE_LOGIN:
-                    _LOGGER.debug("Cloud login failed: %s", err)
-                    errors["base"] = "invalid_auth"
-                else:
-                    try:
-                        await cloud.request_login_verification_code(self._email)
-                    except (CloudError, httpx.HTTPError, ValueError) as code_err:
-                        _LOGGER.debug("Could not request a verification code: %s", code_err)
-                        errors["base"] = "cannot_connect"
-                    else:
-                        return await self.async_step_cloud_verify()
-            except (httpx.HTTPError, ValueError) as err:
-                _LOGGER.debug("Cloud unreachable: %s", err)
+                await self._cloud.discover_site()
+            except CloudError, ValueError:
                 errors["base"] = "cannot_connect"
             else:
-                return await self._async_create_from_cloud(errors, "cloud", CLOUD_SCHEMA)
+                outcome = await self._async_login_cloud()
+                if outcome == "verify":
+                    return await self.async_step_cloud_verify()
+                if outcome is None:
+                    return await self._async_create_from_cloud(errors, "cloud", CLOUD_SCHEMA)
+                errors["base"] = outcome
+            self._clear_cloud()
 
+        # Do not echo the account password back as a suggested value.
+        suggested = (
+            {CONF_EMAIL: user_input[CONF_EMAIL]} if user_input and CONF_EMAIL in user_input else {}
+        )
         return self.async_show_form(
             step_id="cloud",
-            data_schema=self.add_suggested_values_to_schema(CLOUD_SCHEMA, user_input),
+            data_schema=self.add_suggested_values_to_schema(CLOUD_SCHEMA, suggested),
             errors=errors,
             description_placeholders={"name": self._name},
         )
+
+    async def _async_validate_cloud(self, user_input: dict[str, Any]) -> str | None:
+        """Validate once; distinguish code rejection from a subsequent login failure."""
+        assert self._cloud is not None
+        if not self._cloud_verified:
+            try:
+                await self._cloud.validate_new_device(
+                    self._email, user_input[CONF_VERIFICATION_CODE].strip()
+                )
+            except CloudConnectionError, ValueError:
+                return "cannot_connect"
+            except CloudError as err:
+                return _cloud_response_error(err, "invalid_code")
+            self._cloud_verified = True
+        try:
+            await self._cloud.login(self._email, self._password)
+        except CloudConnectionError, ValueError:
+            return "cannot_connect"
+        except CloudError as err:
+            return _cloud_response_error(err, "invalid_auth")
+        return None
 
     async def async_step_cloud_verify(
         self, user_input: dict[str, Any] | None = None
@@ -314,22 +378,17 @@ class PopulifeConfigFlow(ConfigFlow, domain=DOMAIN):
         """Confirm this Home Assistant install with the code the cloud sent."""
         errors: dict[str, str] = {}
         if user_input is not None and user_input.get(CONF_BACK):
+            self._clear_cloud()
             return self._async_show_methods()
-        if user_input is not None and not (errors := _missing(user_input, CONF_VERIFICATION_CODE)):
-            assert self._cloud is not None
-            try:
-                await self._cloud.validate_new_device(
-                    self._email, user_input[CONF_VERIFICATION_CODE].strip()
-                )
-                await self._cloud.login(self._email, self._password)
-            except CloudError as err:
-                _LOGGER.debug("Verification failed: %s", err)
-                errors["base"] = "invalid_code"
-            except (httpx.HTTPError, ValueError) as err:
-                _LOGGER.debug("Cloud unreachable: %s", err)
-                errors["base"] = "cannot_connect"
-            else:
-                return await self._async_create_from_cloud(errors, "cloud_verify", VERIFY_SCHEMA)
+        if user_input is not None:
+            if not self._cloud_verified:
+                errors = _missing(user_input, CONF_VERIFICATION_CODE)
+            if not errors:
+                if (error := await self._async_validate_cloud(user_input)) is None:
+                    return await self._async_create_from_cloud(
+                        errors, "cloud_verify", VERIFY_SCHEMA
+                    )
+                errors["base"] = error
 
         return self.async_show_form(
             step_id="cloud_verify",
@@ -345,22 +404,25 @@ class PopulifeConfigFlow(ConfigFlow, domain=DOMAIN):
         assert self._cloud is not None
         try:
             keys = await self._cloud.list_keys()
-        except (CloudError, httpx.HTTPError, ValueError) as err:
-            _LOGGER.debug("Could not list keys: %s", err)
+        except CloudError, ValueError:
             errors["base"] = "cannot_connect"
         else:
             matching = [key for key in keys if key.lockMac.upper() == self._address]
             if matching:
                 # Prefer the owner's key: it also carries the admin password.
                 key = next((key for key in matching if key.is_admin()), matching[0])
-                self._password = ""
+                self._clear_cloud()
                 return self._async_create(key)
             errors["base"] = "lock_not_in_account"
+        email = self._email
+        if step_id == "cloud":
+            self._clear_cloud()
+            schema = self.add_suggested_values_to_schema(schema, {CONF_EMAIL: email})
         return self.async_show_form(
             step_id=step_id,
             data_schema=schema,
             errors=errors,
-            description_placeholders={"name": self._name, "email": self._email},
+            description_placeholders={"name": self._name, "email": email},
         )
 
     async def async_step_app_data(
@@ -494,11 +556,12 @@ class PopulifeConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class PopulifeOptionsFlow(OptionsFlow):
-    """Pick who besides admins may operate the safe, and whether full codes show."""
+    """Pick the operators and optional site for this safe only."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show and save the options."""
         if user_input is not None:
+            user_input[CONF_LOCATION] = user_input.get(CONF_LOCATION, "").strip()[:80]
             return self.async_create_entry(data=user_input)
         # Admins may always operate the safe, so only the other people are offered.
         users = [
@@ -508,10 +571,10 @@ class PopulifeOptionsFlow(OptionsFlow):
         ]
         schema = probatio.Schema(
             {
+                probatio.Optional(CONF_LOCATION, default=""): TextSelector(),
                 probatio.Optional(CONF_ALLOWED_USERS, default=[]): SelectSelector(
                     SelectSelectorConfig(options=users, multiple=True, mode=SelectSelectorMode.LIST)
                 ),
-                probatio.Optional(CONF_SHOW_PASSCODES, default=False): BooleanSelector(),
             }
         )
         return self.async_show_form(

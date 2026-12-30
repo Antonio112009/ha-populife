@@ -15,6 +15,7 @@ from ttlock_ble import (
     DeviceProperties,
     LockFeature,
     LockSound,
+    LockState,
 )
 
 from homeassistant.core import HomeAssistant
@@ -115,6 +116,15 @@ def _mock_client() -> MagicMock:
 def mock_client() -> Generator[MagicMock]:
     """Patch the BLE client used by the coordinator."""
     client = _mock_client()
+
+    async def _lock() -> None:
+        client.query_state.return_value = (LockState.LOCKED, None)
+
+    async def _unlock() -> None:
+        client.query_state.return_value = (LockState.UNLOCKED, None)
+
+    client.lock.side_effect = _lock
+    client.unlock.side_effect = _unlock
     with patch("custom_components.populife.coordinator.TTLockClient") as cls:
         cls.from_ble_device.return_value = client
         cls.lock = lambda c: c.lock()

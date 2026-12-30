@@ -24,7 +24,8 @@ async def async_get_config_entry_diagnostics(
     return {
         "entry": async_redact_data(dict(entry.data), TO_REDACT),
         "available": coordinator.available,
-        "state": asdict(coordinator.state),
+        "state": async_redact_data(asdict(coordinator.state), {"last_unlock_user"}),
+        "health": coordinator.health.rows(),
         # What the safe reports about itself: supported features, properties (model
         # variant, manufacture date, clock) and fingerprint slots. No secrets.
         "details": asdict(coordinator.details),
