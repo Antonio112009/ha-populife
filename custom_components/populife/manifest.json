@@ -34,7 +34,7 @@
     "ttlock_ble"
   ],
   "requirements": [
-    "ttlock-ble==0.4.0"
+    "ttlock-ble==0.4.1"
   ],
   "version": "0.11.0"
 }
