@@ -1,15 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { createMockHass } from "../dev/mock-hass";
-import "../src/populife-panel";
-import type { PopulifePanel } from "../src/populife-panel";
+import { PopulifePanel } from "../src/populife-panel";
 import type { PopulifeConnectivity } from "../src/connectivity-view";
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 400));
 const content = (element: ParentNode) => element.textContent?.replace(/\s+/g, " ") ?? "";
 
 async function mount(hass = createMockHass({ multipleSafes: true, sameLocationSafe: true })) {
-  const panel = document.createElement("populife-panel") as PopulifePanel;
+  const panel = new PopulifePanel();
   panel.hass = hass;
   document.body.replaceChildren(panel);
   await pause();
