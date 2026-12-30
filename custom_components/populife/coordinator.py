@@ -390,7 +390,7 @@ class PopulifeCoordinator(PassiveBluetoothDataUpdateCoordinator):
 
     async def _async_command(
         self,
-        command: Callable[[TTLockClient], Awaitable[None]],
+        command: Callable[[TTLockClient], Awaitable[object]],
         result: LockState,
         *,
         unlocking: bool,
