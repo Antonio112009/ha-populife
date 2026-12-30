@@ -1,8 +1,7 @@
 /** Dev harness: mounts the panel against the mocked Home Assistant. */
 
 import { toLocalInput } from "../src/logic";
-import "../src/populife-panel";
-import type { PopulifePanel } from "../src/populife-panel";
+import { PopulifePanel } from "../src/populife-panel";
 import { createMockHass } from "./mock-hass";
 
 // A tiny <ha-icon> stand-in. Like Home Assistant's, it renders into its own shadow root and
@@ -38,7 +37,7 @@ document.body.classList.toggle("dark", flag("dark"));
 // ?clean hides the dev controls, for screenshots.
 if (flag("clean")) (document.querySelector(".controls") as HTMLElement).style.display = "none";
 
-const panel = document.createElement("populife-panel") as PopulifePanel;
+const panel = new PopulifePanel();
 const hass = createMockHass({
   language: flag("ru") ? "ru" : "en",
   isAdmin: !flag("denied"),

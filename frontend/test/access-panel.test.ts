@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMockHass } from "../dev/mock-hass";
-import "../src/access-panel";
-import type { PopulifeAccessPanel } from "../src/access-panel";
+import { PopulifeAccessPanel } from "../src/access-panel";
 import { groupSafes } from "../src/safe-groups";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -36,7 +35,7 @@ describe("member access", () => {
 
   it("shows only assigned safes and asks for confirmation before unlocking", async () => {
     const hass = createMockHass({ isAdmin: false, multipleSafes: true });
-    const panel = document.createElement("populife-access-panel") as PopulifeAccessPanel;
+    const panel = new PopulifeAccessPanel();
     panel.hass = hass;
     document.body.replaceChildren(panel);
     await wait(400);
@@ -60,7 +59,7 @@ describe("member access", () => {
 
   it("does not offer a command for an unconfirmed bolt state", async () => {
     const hass = createMockHass({ isAdmin: false, lockState: "unknown" });
-    const panel = document.createElement("populife-access-panel") as PopulifeAccessPanel;
+    const panel = new PopulifeAccessPanel();
     panel.hass = hass;
     document.body.replaceChildren(panel);
     await wait(400);
@@ -75,7 +74,7 @@ describe("member access", () => {
       multipleSafes: true,
       assignedEntries: ["01M5340C225ZASYKJ3NSEYHKPZ", "archive-entry"],
     });
-    const panel = document.createElement("populife-access-panel") as PopulifeAccessPanel;
+    const panel = new PopulifeAccessPanel();
     panel.hass = hass;
     document.body.replaceChildren(panel);
     await wait(400);

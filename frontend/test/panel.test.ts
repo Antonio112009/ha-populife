@@ -3,13 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createMockHass } from "../dev/mock-hass";
 import type { PopulifeHoldButton } from "../src/hold-button";
 import type { PopulifePasscodeDialog } from "../src/passcode-dialog";
-import "../src/populife-panel";
-import type { PopulifePanel } from "../src/populife-panel";
+import { PopulifePanel } from "../src/populife-panel";
 import type { PopulifeSafeView } from "../src/safe-view";
 
 async function mount(options: Parameters<typeof createMockHass>[0] = {}) {
   const hass = createMockHass(options);
-  const panel = document.createElement("populife-panel") as PopulifePanel;
+  const panel = new PopulifePanel();
   panel.hass = hass;
   document.body.replaceChildren(panel);
   // Wait for the safes, then the passcodes and history the safe view loads.
@@ -23,6 +22,10 @@ const text = (root: ParentNode, selector: string) =>
   [...root.querySelectorAll(selector)].map((el) => el.textContent.replace(/\s+/g, " ").trim());
 
 describe("panel", () => {
+  it("registers under the tag name Home Assistant loads", () => {
+    expect(customElements.get("populife-panel")).toBe(PopulifePanel);
+  });
+
   it("syncs a single clock even below the warning threshold", async () => {
     const { hass, root, panel } = await mount();
     expect(panel.shadowRoot?.querySelector(".sync-all")).toBeNull();
@@ -200,7 +203,7 @@ describe("panel", () => {
   });
 
   it("does not mount the management view for a non-admin, even if allowed to operate", async () => {
-    const panel = document.createElement("populife-panel") as PopulifePanel;
+    const panel = new PopulifePanel();
     panel.hass = createMockHass({ isAdmin: false, canOperate: true });
     document.body.replaceChildren(panel);
     await panel.updateComplete;

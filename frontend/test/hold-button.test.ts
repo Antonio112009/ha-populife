@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import "../src/hold-button";
-import type { PopulifeHoldButton } from "../src/hold-button";
+import { PopulifeHoldButton } from "../src/hold-button";
 
 async function button(hold: boolean) {
-  const element = document.createElement("populife-hold-button") as PopulifeHoldButton;
+  const element = new PopulifeHoldButton();
   element.hold = hold;
   element.duration = 60;
   element.label = "Unlock";
